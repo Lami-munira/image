@@ -94,11 +94,11 @@ export function CropEditor({
     return () => window.removeEventListener("resize", measureImg);
   }, [measureImg]);
 
-  // Global mouse events for drag
+  // Global pointer events for drag (mouse, touch and pen)
   useEffect(() => {
     if (!imgRect) return;
 
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
       const dx = e.clientX - drag.startX;
@@ -153,15 +153,17 @@ export function CropEditor({
       dragRef.current = null;
     };
 
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [imgRect, aspectRatio]);
 
-  const startDrag = (e: React.MouseEvent, handle: Handle) => {
+  const startDrag = (e: React.PointerEvent, handle: Handle) => {
     e.preventDefault();
     if (!crop) return;
     dragRef.current = { handle, startX: e.clientX, startY: e.clientY, startCrop: { ...crop } };
@@ -281,7 +283,7 @@ export function CropEditor({
 
             {/* Crop box */}
             <div
-              className="absolute border border-foreground/80 pointer-events-auto"
+              className="absolute border border-foreground/80 pointer-events-auto touch-none"
               style={{
                 left: crop.x,
                 top: crop.y,
@@ -289,7 +291,7 @@ export function CropEditor({
                 height: crop.h,
                 cursor: CURSOR.move,
               }}
-              onMouseDown={(e) => startDrag(e, "move")}
+              onPointerDown={(e) => startDrag(e, "move")}
             >
               {/* Rule-of-thirds grid */}
               <div className="absolute inset-0 pointer-events-none">
@@ -325,8 +327,8 @@ export function CropEditor({
             {handles.map((h) => (
               <div
                 key={h.id}
-                onMouseDown={(e) => startDrag(e, h.id)}
-                className="absolute bg-foreground rounded-full shadow pointer-events-auto"
+                onPointerDown={(e) => startDrag(e, h.id)}
+                className="absolute bg-foreground rounded-full shadow pointer-events-auto touch-none"
                 style={{
                   width: HANDLE_PX,
                   height: HANDLE_PX,

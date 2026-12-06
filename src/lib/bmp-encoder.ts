@@ -18,6 +18,13 @@ export interface BgColor {
 
 /** Parse any CSS color (#rgb, #rrggbb, rgb(), names) into RGB. Falls back to white. */
 export function parseBgColor(css: string): BgColor {
+  // Fast path for the color picker's "#rrggbb" / "#rgb" — no DOM needed
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(css.trim());
+  if (hex) {
+    const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join("") : hex[1];
+    const n = parseInt(h, 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
   const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
   const ctx = canvas?.getContext("2d");
   if (ctx) {
@@ -41,7 +48,8 @@ export function encodeBmp(
   data: Uint8ClampedArray,
   width: number,
   height: number,
-  backgroundCss = "#ffffff"
+  backgroundCss = "#ffffff",
+  dpi = 72
 ): ArrayBuffer {
   const bg = parseBgColor(backgroundCss);
 
@@ -70,8 +78,9 @@ export function encodeBmp(
   view.setUint16(28, 24, true); // biBitCount
   view.setUint32(30, 0, true); // biCompression = BI_RGB
   view.setUint32(34, pixelSize, true); // biSizeImage
-  view.setUint32(38, 2835, true); // biXPelsPerMeter (72 DPI)
-  view.setUint32(42, 2835, true); // biYPelsPerMeter
+  const ppm = Math.round(dpi * 39.3701); // DPI → pixels per metre
+  view.setUint32(38, ppm, true); // biXPelsPerMeter
+  view.setUint32(42, ppm, true); // biYPelsPerMeter
 
   // --- Pixels, bottom-up, BGR, alpha composited over background ---
   for (let y = 0; y < height; y++) {
