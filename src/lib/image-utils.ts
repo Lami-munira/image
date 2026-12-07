@@ -1,4 +1,6 @@
 import { encodeBmp } from "./bmp-encoder";
+import { patchWebpDpi, readWebpDpi } from "./webp-dpi";
+import { decodeHeic, isHeicBytes, type DecodedImage } from "./heic";
 
 export interface ImageInfo {
   name: string;
@@ -33,7 +35,7 @@ export function cloneRaw(raw: RawImage): RawImage {
 }
 
 /** Decode an <img> into working RGBA pixels. */
-export function imgToRaw(img: HTMLImageElement): RawImage {
+export function imgToRaw(img: DecodedImage): RawImage {
   const canvas = document.createElement("canvas");
   canvas.width = img.naturalWidth;
   canvas.height = img.naturalHeight;
@@ -73,10 +75,12 @@ export interface EncodeOptions {
   format: string;
   /** 1–100, used by lossy encoders (JPEG/WebP). */
   quality?: number;
-  /** DPI metadata written into PNG pHYs / JPEG JFIF chunks. */
+  /** DPI metadata: PNG pHYs, JPEG JFIF, WebP EXIF, BMP header. */
   dpi?: number;
-  /** CSS color used to flatten transparency for JPEG/BMP. */
+  /** CSS color used to flatten transparency (always for JPEG/BMP). */
   background?: string;
+  /** Also flatten PNG/WebP onto `background` instead of keeping transparency. */
+  flatten?: boolean;
 }
 
 export interface EncodeResult {
@@ -86,24 +90,31 @@ export interface EncodeResult {
 
 /**
  * Encode working pixels to an image file.
- * - PNG/JPEG/WebP via canvas; JPEG/BMP flatten alpha onto `background`
- *   (browsers would otherwise flatten JPEG onto black).
+ * - PNG/JPEG/WebP via canvas; JPEG/BMP always flatten alpha onto `background`
+ *   (browsers would otherwise flatten JPEG onto black), PNG/WebP only if `flatten`.
  * - BMP uses a real 24-bit encoder (canvas.toBlob cannot write BMP).
- * - DPI is patched into PNG pHYs / JPEG JFIF after encoding.
+ * - DPI is written for every format: PNG pHYs, JPEG JFIF, WebP EXIF, BMP header.
+ *   Canvas re-encoding drops the source's DPI, so callers should always pass it.
  */
 export async function encodeImage(raw: RawImage, opts: EncodeOptions): Promise<EncodeResult> {
   const format = opts.format in FORMAT_MIME ? opts.format : "png";
   const ext = format === "jpeg" ? "jpg" : format;
 
   if (format === "bmp") {
-    const buf = encodeBmp(raw.data, raw.width, raw.height, opts.background ?? "#ffffff");
+    const buf = encodeBmp(
+      raw.data,
+      raw.width,
+      raw.height,
+      opts.background ?? "#ffffff",
+      opts.dpi ?? 72
+    );
     return { blob: new Blob([buf], { type: "image/bmp" }), ext };
   }
 
   const mime = FORMAT_MIME[format];
   let canvas = rawToCanvas(raw);
 
-  if (format === "jpeg") {
+  if (format === "jpeg" || opts.flatten) {
     const flat = document.createElement("canvas");
     flat.width = raw.width;
     flat.height = raw.height;
@@ -119,9 +130,14 @@ export async function encodeImage(raw: RawImage, opts: EncodeOptions): Promise<E
     canvas.toBlob((b) => resolve(b ?? new Blob()), mime, format === "png" ? undefined : quality);
   });
 
-  if (opts.dpi && (format === "png" || format === "jpeg")) {
+  if (opts.dpi) {
     const buf = await blob.arrayBuffer();
-    const patched = format === "png" ? patchPngDpi(buf, opts.dpi) : patchJpegDpi(buf, opts.dpi);
+    const patched =
+      format === "png"
+        ? patchPngDpi(buf, opts.dpi)
+        : format === "jpeg"
+          ? patchJpegDpi(buf, opts.dpi)
+          : patchWebpDpi(buf, opts.dpi, !opts.flatten && hasTransparency(raw));
     blob = new Blob([patched], { type: mime });
   }
 
@@ -139,7 +155,7 @@ export function formatFileSize(bytes: number): string {
 }
 
 /**
- * Try to extract DPI from raw file bytes (JPEG JFIF / PNG pHYs).
+ * Try to extract DPI from raw file bytes (JPEG JFIF / PNG pHYs / BMP header / WebP EXIF).
  * Falls back to 72 if not found.
  */
 export function extractDpi(buffer: ArrayBuffer): number {
@@ -190,7 +206,24 @@ export function extractDpi(buffer: ArrayBuffer): number {
     }
   }
 
+  // --- BMP: biXPelsPerMeter in the BITMAPINFOHEADER ---
+  if (view.byteLength >= 46 && view.getUint8(0) === 0x42 && view.getUint8(1) === 0x4d) {
+    const ppm = view.getInt32(38, true);
+    if (ppm > 0) return Math.round(ppm / 39.3701);
+  }
+
+  // --- WebP: XResolution in the EXIF chunk ---
+  const webp = readWebpDpi(buffer);
+  if (webp) return webp;
+
   return 72;
+}
+
+/** True if any pixel is not fully opaque. */
+export function hasTransparency(raw: RawImage): boolean {
+  const d = raw.data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return true;
+  return false;
 }
 
 /**
@@ -199,9 +232,13 @@ export function extractDpi(buffer: ArrayBuffer): number {
  * FileReader → Blob re-wrap). DPI bytes are read once, only after the image
  * has decoded, so huge files aren't held twice in memory.
  */
-export async function loadImage(
-  file: File
-): Promise<{ img: HTMLImageElement; buffer: ArrayBuffer }> {
+export async function loadImage(file: File): Promise<{ img: DecodedImage; buffer: ArrayBuffer }> {
+  // HEIC (iPhone) needs a WASM decoder outside Safari — see heic.ts
+  const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  if (isHeicBytes(head)) {
+    const img = await decodeHeic(file);
+    return { img, buffer: await file.arrayBuffer() };
+  }
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
@@ -217,16 +254,17 @@ export async function loadImage(
   }
 }
 
-export function getImageInfo(file: File, img: HTMLImageElement, buffer: ArrayBuffer): ImageInfo {
+export function getImageInfo(file: File, img: DecodedImage, buffer: ArrayBuffer): ImageInfo {
   const ext = getFileExtension(file.name);
+  const heic = isHeicBytes(new Uint8Array(buffer, 0, Math.min(64, buffer.byteLength)));
   return {
     name: file.name.replace(/\.[^.]+$/, ""),
-    format: ext === "jpg" ? "jpeg" : ext,
+    format: heic ? "heic" : ext === "jpg" ? "jpeg" : ext,
     width: img.naturalWidth,
     height: img.naturalHeight,
     dpi: extractDpi(buffer),
     fileSize: file.size,
-    mimeType: file.type,
+    mimeType: file.type || (heic ? "image/heic" : "unknown"),
   };
 }
 
@@ -344,4 +382,52 @@ function crc32(data: Uint8Array): number {
     }
   }
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+const COMMON_RATIOS: [number, number][] = [
+  [1, 1],
+  [5, 4],
+  [4, 3],
+  [3, 2],
+  [16, 10],
+  [5, 3],
+  [16, 9],
+  [2, 1],
+  [21, 9],
+  [3, 1],
+];
+
+/**
+ * Human aspect ratio for w×h: exact when it reduces cleanly ("16:9"), the
+ * nearest common ratio within 1% ("≈ 3:2" for 1535×1024), else a decimal.
+ */
+export function aspectLabel(w: number, h: number): string {
+  if (w <= 0 || h <= 0) return "—";
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+  const g = gcd(w, h);
+  const [rw, rh] = [w / g, h / g];
+  if (rw <= 32 && rh <= 32) return `${rw}:${rh}`;
+  const r = w / h;
+  for (const [a, b] of COMMON_RATIOS) {
+    for (const [x, y] of [
+      [a, b],
+      [b, a],
+    ]) {
+      if (Math.abs(r / (x / y) - 1) < 0.01) return `≈ ${x}:${y}`;
+    }
+  }
+  return r >= 1 ? `${r.toFixed(2)}:1` : `1:${(1 / r).toFixed(2)}`;
+}
+
+/** Total pixel count, e.g. "1.57 MP" or "48.2 K px". */
+export function pixelCountLabel(w: number, h: number): string {
+  const n = w * h;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)} MP`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} K px`;
+  return `${n} px`;
+}
+
+/** "1535 × 1024 px · ≈ 3:2 · 1.57 MP" */
+export function dimsLabel(w: number, h: number): string {
+  return `${w} × ${h} px · ${aspectLabel(w, h)} · ${pixelCountLabel(w, h)}`;
 }

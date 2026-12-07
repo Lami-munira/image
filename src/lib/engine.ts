@@ -1,6 +1,8 @@
 import type { CropRect, RawImage } from "./image-utils";
 import { resample, type MethodChoice } from "./resample";
 import { gaussianBlur } from "./effects";
+import { applyAdjust, type AdjustParams } from "./adjust";
+import { inpaint, type InpaintMethod } from "./inpaint";
 import {
   rotateQuarter,
   flipHorizontal,
@@ -70,6 +72,10 @@ function runLocal(op: PixelOp): RawImage {
       return cropImage(op.src, op.rect);
     case "rotate-free":
       return rotateFree(op.src, op.options);
+    case "adjust":
+      return applyAdjust(op.src, op.params);
+    case "inpaint":
+      return inpaint(op.src, op.mask, { method: op.method });
   }
 }
 
@@ -123,6 +129,13 @@ export const engineCrop = (src: RawImage, rect: CropRect) => runOp({ type: "crop
 
 export const engineRotateFree = (src: RawImage, options: RotateOptions) =>
   runOp({ type: "rotate-free", src, options });
+
+export const engineAdjust = (src: RawImage, params: AdjustParams) =>
+  runOp({ type: "adjust", src, params });
+
+/** Content-aware fill of the selected pixels (mask > 0) from their surroundings. */
+export const engineInpaint = (src: RawImage, mask: Uint8Array, method: InpaintMethod) =>
+  runOp({ type: "inpaint", src, mask, method });
 
 /** Synchronous local resize — used for the tiny canvases in the comparison strip. */
 export { resample };

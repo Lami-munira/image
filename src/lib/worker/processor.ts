@@ -1,6 +1,8 @@
 import type { RawImage } from "../image-utils";
 import { resample, type MethodChoice } from "../resample";
 import { gaussianBlur } from "../effects";
+import { applyAdjust, type AdjustParams } from "../adjust";
+import { inpaint, type InpaintMethod } from "../inpaint";
 import {
   rotateQuarter,
   flipHorizontal,
@@ -12,7 +14,7 @@ import {
 
 /**
  * Pixel-processing Web Worker. Heavy operations (kernel resampling, blur,
- * rotation) run off the main thread so the UI never freezes on large images.
+ * rotation, inpainting) run off the main thread so the UI never freezes on large images.
  */
 
 export type PixelOp =
@@ -21,7 +23,9 @@ export type PixelOp =
   | { type: "rotate-quarter"; src: RawImage; quarter: number }
   | { type: "flip"; src: RawImage; axis: "h" | "v" }
   | { type: "crop"; src: RawImage; rect: { x: number; y: number; w: number; h: number } }
-  | { type: "rotate-free"; src: RawImage; options: RotateOptions };
+  | { type: "rotate-free"; src: RawImage; options: RotateOptions }
+  | { type: "adjust"; src: RawImage; params: AdjustParams }
+  | { type: "inpaint"; src: RawImage; mask: Uint8Array; method: InpaintMethod };
 
 /** A PixelOp with the source image factored out — the replayable part of an edit. */
 export type PixelOpParams = {
@@ -59,6 +63,10 @@ function runOp(op: PixelOp): RawImage {
       return cropImage(op.src, op.rect);
     case "rotate-free":
       return rotateFree(op.src, op.options);
+    case "adjust":
+      return applyAdjust(op.src, op.params);
+    case "inpaint":
+      return inpaint(op.src, op.mask, { method: op.method });
   }
 }
 
